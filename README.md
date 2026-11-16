@@ -98,7 +98,7 @@ CAO は各 CLI の画面を読んで動いているため、CLI の更新で急�
 
 ### プロジェクトの置き場
 
-環境変数 `CAO_DEV_ROOT` で変えます（既定 `~/projects`。旧名の `PROJECTS_DIR` も使えます）。
+環境変数 `CAO_DEV_ROOT` で変えます（既定 `~/projects`）。定期実行（`flows/`）は cao-server から動くので、cao-server にも同じ値を渡してください（[docs/setup.md](docs/setup.md#プロジェクトの置き場)）。
 
 ### モデル
 

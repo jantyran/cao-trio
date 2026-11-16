@@ -2,7 +2,7 @@
 # 定期実行の事前チェック: プロジェクト置き場（CAO_DEV_ROOT、既定 ~/projects）配下で未コミットの変更があるリポジトリを JSON で返す。
 # 該当なしなら execute=false でエージェントを起動しない（料金ゼロ）。
 set -euo pipefail
-root="${CAO_DEV_ROOT:-${PROJECTS_DIR:-$HOME/projects}}"
+root="${CAO_DEV_ROOT:-$HOME/projects}"
 list=""
 for d in "$root"/*/; do
   [[ -d "$d/.git" ]] || continue
