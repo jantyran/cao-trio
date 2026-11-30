@@ -8,13 +8,14 @@
 +import subprocess
 +from typing import NamedTuple
  import logging
-@@ -32,2 +37,65 @@
+@@ -32,2 +37,74 @@
  
 +class _RolloutScan(NamedTuple):
 +    paths: set[Path]
 +    processes: dict[int, tuple[int, set[Path]]]
 +    deleted: set[Path]
 +    sessions_root: Path
++    roots: set[int]
 +
 +
 +def _codex_rollout_paths(shell_pid: int, *, proc_root: Path = Path("/proc"),
@@ -27,20 +28,28 @@
 +        paths: set[Path] = set()
 +        processes: dict[int, tuple[int, set[Path]]] = {}
 +        deleted: set[Path] = set()
-+        pending = [shell_pid]
++        roots: set[int] = set()
++        pending = [(shell_pid, False)]
 +        seen: set[int] = set()
 +        try:
 +            while pending:
-+                pid = pending.pop()
++                pid, has_codex_ancestor = pending.pop()
 +                if pid in seen:
 +                    continue
 +                seen.add(pid)
 +                process = proc_root / str(pid)
-+                for task in (process / "task").iterdir():
-+                    pending.extend(int(child) for child in (task / "children").read_text().split())
-+                if (process / "exe").readlink().name != "codex":
++                stat = (process / "stat").read_text().rsplit(")", 1)[1].split()
++                if stat[0] in ("Z", "X"):
 +                    continue
-+                starttime = int((process / "stat").read_text().rsplit(")", 1)[1].split()[19])
++                is_codex = (process / "exe").readlink().name == "codex"
++                for task in (process / "task").iterdir():
++                    pending.extend((int(child), has_codex_ancestor or is_codex)
++                                   for child in (task / "children").read_text().split())
++                if not is_codex:
++                    continue
++                if not has_codex_ancestor:
++                    roots.add(pid)
++                starttime = int(stat[19])
 +                owned: set[Path] = set()
 +                processes[pid] = (starttime, owned)
 +                for fd in (process / "fd").iterdir():
@@ -59,7 +68,7 @@
 +                            else:
 +                                paths.add(target)
 +                                owned.add(target)
-+            return _RolloutScan(paths, processes, deleted, sessions_root)
++            return _RolloutScan(paths, processes, deleted, sessions_root, roots)
 +        except (FileNotFoundError, ProcessLookupError):
 +            if attempt == 2:
 +                raise
@@ -74,31 +83,31 @@
 +
 +
  # Regex patterns for Codex output analysis
-@@ -1188,2 +1254,5 @@
+@@ -1188,2 +1265,5 @@
          self._dispatch_message: Optional[str] = None
 +        self._rollout_dispatch_message: Optional[str] = None
 +        self._rollout_dispatch_boundary: Optional[tuple[Path, int, int, int, bytes]] = None
 +        self._rollout_first_process: Optional[tuple[int, int, set[Path]]] = None
          self._pre_dispatch_body: Optional[tuple[str, ...]] = None
-@@ -1222,2 +1291,5 @@
+@@ -1222,2 +1302,5 @@
              self._attribution_available = False
 +            self._rollout_dispatch_message = None
 +            self._rollout_dispatch_boundary = None
 +            self._rollout_first_process = None
  
-@@ -1231,2 +1303,5 @@
+@@ -1231,2 +1314,5 @@
              self._attribution_available = False
 +            self._rollout_dispatch_message = None
 +            self._rollout_dispatch_boundary = None
 +            self._rollout_first_process = None
  
-@@ -1239,2 +1314,5 @@
+@@ -1239,2 +1325,5 @@
              self._attribution_available = False
 +            self._rollout_dispatch_message = None
 +            self._rollout_dispatch_boundary = None
 +            self._rollout_first_process = None
  
-@@ -1242,2 +1320,30 @@
+@@ -1242,2 +1331,31 @@
          """Record the effective dispatch and a pre-send rendered baseline."""
 +        with self._dispatch_lock:
 +            self._rollout_dispatch_message = message
@@ -107,8 +116,9 @@
 +            try:
 +                shell_pid = self._rollout_shell_pid()
 +                scan = _codex_rollout_paths(shell_pid) if shell_pid is not None else None
-+                if scan is not None and len(scan.processes) == 1:
-+                    pid, (starttime, _) = next(iter(scan.processes.items()))
++                if scan is not None and len(scan.roots) == 1:
++                    pid = next(iter(scan.roots))
++                    starttime, _ = scan.processes[pid]
 +                    try:
 +                        known = _existing_rollouts(scan.sessions_root) | scan.paths | scan.deleted
 +                        self._rollout_first_process = (pid, starttime, known)
@@ -129,7 +139,7 @@
 +            except Exception:
 +                logger.debug("Could not capture Codex rollout boundary", exc_info=True)
          if not self._ends_turns_with_footer:
-@@ -2458,2 +2560,185 @@
+@@ -2458,2 +2576,185 @@
  
 +    def _rollout_shell_pid(self) -> Optional[int]:
 +        """Resolve this terminal's shell, never an unscoped foreground process."""
@@ -315,14 +325,14 @@
 +            return None
 +
      def extract_last_message_from_script(self, script_output: str) -> str:
-@@ -2469,2 +2755,6 @@
+@@ -2469,2 +2770,6 @@
          """
 +        answer = self._last_rollout_answer()
 +        if answer is not None:
 +            return answer
 +
          # Strip ALL terminal escape sequences, not just SGR colour codes. The
-@@ -2604,2 +2894,5 @@
+@@ -2604,2 +2909,5 @@
              self._attribution_available = False
 +            self._rollout_dispatch_message = None
 +            self._rollout_dispatch_boundary = None

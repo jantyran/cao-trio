@@ -74,13 +74,13 @@ class RolloutTest(unittest.TestCase):
         self.provider.record_dispatched_message('task')
         self.append(message('Old answer', 0) + message('task', role='user') + message('Rollout answer'))
 
-    def process(self, pid, children, name):
+    def process(self, pid, children, name, state='S'):
         path = self.proc / str(pid)
         (path / 'task' / str(pid)).mkdir(parents=True)
         (path / 'task' / str(pid) / 'children').write_text(' '.join(map(str, children)))
         (path / 'fd').mkdir()
         (path / 'exe').symlink_to('/usr/bin/' + name)
-        (path / 'stat').write_text(f'{pid} ({name}) S ' + '0 ' * 18 + '123 0\n')
+        (path / 'stat').write_text(f'{pid} ({name}) {state} ' + '0 ' * 18 + '123 0\n')
 
     def link(self, pid, target, fd='7'):
         (self.proc / str(pid) / 'fd' / fd).symlink_to(target)
@@ -95,6 +95,164 @@ class RolloutTest(unittest.TestCase):
 
     def output(self):
         return self.provider.extract_last_message_from_script(SCREEN)
+
+    def transient_child(self, state='Z', name='git'):
+        self.process(12, [], name, state)
+        (self.proc / '11/task/11/children').write_text('12')
+        (self.proc / '12/exe').unlink()
+
+    def test_zombie_child_at_first_dispatch(self):
+        self.transient_child()
+        self.first_dispatch()
+        self.first_answer()
+        self.assertEqual(self.output(), 'Answer')
+
+    def test_zombie_child_at_first_read(self):
+        self.first_dispatch()
+        self.first_answer()
+        self.transient_child()
+        self.assertEqual(self.output(), 'Answer')
+
+    def test_zombie_child_at_boundary_dispatch(self):
+        self.transient_child()
+        self.provider.record_dispatched_message('task')
+        self.append(message('task', role='user') + message('New'))
+        self.assertEqual(self.output(), 'New')
+
+    def test_zombie_child_at_boundary_read(self):
+        self.transient_child()
+        self.assertEqual(self.output(), 'Rollout answer')
+
+    def test_dead_child_is_skipped(self):
+        self.transient_child(state='X')
+        self.assertEqual(self.output(), 'Rollout answer')
+
+    def test_stat_comm_with_spaces_and_parentheses(self):
+        self.transient_child(name='git (helper) process')
+        self.assertEqual(self.output(), 'Rollout answer')
+
+    def test_zombie_top_codex_at_dispatch(self):
+        (self.proc / '11/stat').write_text('11 (codex) Z ' + '0 ' * 18 + '123 0\n')
+        self.first_dispatch()
+        self.first_answer()
+        self.assertIn('Screen fallback', self.output())
+
+    def test_zombie_top_codex_at_first_read(self):
+        self.first_dispatch()
+        self.first_answer()
+        (self.proc / '11/stat').write_text('11 (codex) Z ' + '0 ' * 18 + '123 0\n')
+        self.assertIn('Screen fallback', self.output())
+
+    def test_live_child_missing_exe_at_dispatch(self):
+        self.transient_child(state='S')
+        self.first_dispatch()
+        (self.proc / '12/exe').symlink_to('/usr/bin/git')
+        self.first_answer()
+        self.assertIn('Screen fallback', self.output())
+
+    def test_missing_stat_falls_back(self):
+        (self.proc / '11/stat').unlink()
+        self.assertIn('Screen fallback', self.output())
+
+    def test_helper_codex_child_at_dispatch(self):
+        self.process(12, [], 'codex')
+        (self.proc / '11/task/11/children').write_text('12')
+        self.first_dispatch()
+        self.first_answer()
+        self.assertIsNotNone(self.provider._rollout_first_process)
+        self.assertEqual(self.provider._rollout_first_process[:2], (11, 123))
+        self.assertEqual(self.output(), 'Answer')
+
+    def test_helper_codex_grandchild_at_dispatch(self):
+        self.process(12, [13], 'codex')
+        self.process(13, [], 'codex')
+        (self.proc / '11/task/11/children').write_text('12')
+        self.first_dispatch()
+        self.first_answer()
+        self.assertIsNotNone(self.provider._rollout_first_process)
+        self.assertEqual(self.provider._rollout_first_process[:2], (11, 123))
+        self.assertEqual(self.output(), 'Answer')
+
+    def test_helper_codex_below_non_codex_at_dispatch(self):
+        self.process(12, [13], 'helper')
+        self.process(13, [], 'codex')
+        (self.proc / '11/task/11/children').write_text('12')
+        self.first_dispatch()
+        self.first_answer()
+        self.assertIsNotNone(self.provider._rollout_first_process)
+        self.assertEqual(self.provider._rollout_first_process[:2], (11, 123))
+        self.assertEqual(self.output(), 'Answer')
+
+    def test_live_child_missing_exe_retries_then_falls_back(self):
+        self.transient_child(state='S')
+        original = Path.readlink
+        calls = []
+        def readlink(path, *args, **kwargs):
+            if path == self.proc / '12/exe':
+                calls.append(1)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'readlink', readlink):
+            self.assertIn('Screen fallback', self.output())
+        self.assertEqual(len(calls), 3)
+
+    def test_helper_codex_rollout_remains_ambiguous(self):
+        self.first_dispatch()
+        self.first_answer()
+        self.process(12, [], 'codex')
+        (self.proc / '11/task/11/children').write_text('12')
+        other = self.file.with_name('rollout-helper.jsonl')
+        write_rollout(other, '')
+        self.link(12, other)
+        self.assertIn('Screen fallback', self.output())
+
+    def test_helper_codex_cannot_own_first_answer(self):
+        self.first_dispatch()
+        self.first_answer()
+        self.process(12, [], 'codex')
+        (self.proc / '11/task/11/children').write_text('12')
+        (self.proc / '11/fd/7').unlink()
+        self.link(12, self.file)
+        self.assertIn('Screen fallback', self.output())
+
+    def test_helper_codex_open_rollout_is_known(self):
+        self.process(12, [], 'codex')
+        (self.proc / '11/task/11/children').write_text('12')
+        other = self.file.with_name('rollout-helper.jsonl')
+        # Approval metadata keeps this FD out of the main-rollout boundary.
+        other.write_text(session_meta('approval', 'main'))
+        self.link(12, other)
+        with patch.object(codex, '_existing_rollouts', return_value=set()):
+            self.first_dispatch()
+        self.assertIsNotNone(self.provider._rollout_first_process)
+        self.assertIn(other, self.provider._rollout_first_process[2])
+        (self.proc / '12/fd/7').unlink()
+        self.link(11, other)
+        write_rollout(other, message('task', role='user') + message('Old'))
+        self.assertIn('Screen fallback', self.output())
+
+    def test_live_child_exe_permission_error_is_not_retried(self):
+        self.process(12, [], 'git')
+        (self.proc / '11/task/11/children').write_text('12')
+        original = Path.readlink
+        calls = []
+        def readlink(path, *args, **kwargs):
+            if path == self.proc / '12/exe':
+                calls.append(1)
+                raise PermissionError()
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'readlink', readlink):
+            self.assertIn('Screen fallback', self.output())
+        self.assertEqual(len(calls), 1)
+
+    def test_helper_codex_deleted_rollout_is_known(self):
+        self.process(12, [], 'codex')
+        (self.proc / '11/task/11/children').write_text('12')
+        other = self.file.with_name('rollout-helper.jsonl')
+        self.link(12, str(other) + ' (deleted)')
+        with patch.object(codex, '_existing_rollouts', return_value=set()):
+            self.first_dispatch()
+        self.assertIsNotNone(self.provider._rollout_first_process)
+        self.assertIn(other, self.provider._rollout_first_process[2])
 
     def test_first_dispatch_reads_new_rollout(self):
         (self.proc / '11/fd/7').unlink()
