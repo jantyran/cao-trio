@@ -155,4 +155,4 @@ for t in test/*_test.py; do PYTHONDONTWRITEBYTECODE=1 $PY "$t"; done
 
 ## ライセンス
 
-`skills/ponytail*` は [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)（MIT）を元にしている。詳細は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照。
+このリポジトリは [MIT ライセンス](LICENSE) で提供する。`skills/ponytail*` は [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail)（MIT）を元にしている。詳細は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照。

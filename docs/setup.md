@@ -156,3 +156,7 @@ systemctl --user restart cao-server.service
 ## 外部公開について
 
 このリポジトリには、リバースプロキシ・認証・CORS などの外部公開設定や IP アドレス・認証情報を含めていない。`cao-server` をネットワーク経由で利用する場合はマシンごとに別途管理する。
+
+## コミット前の個人情報検査
+
+各クローンで一度 `git config core.hooksPath .githooks` を実行すると、コミット前にステージ済みの内容を検査する。必要なら git 管理外の `local/privacy-denylist.txt` に禁止語を 1 行ずつ追加できる。

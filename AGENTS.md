@@ -20,7 +20,8 @@
 - `flows/`: 定期実行用の定義とスクリプト（未コミットリポジトリの週次要約）
 - `workflows/`: ワークフロー定義サンプル（`review_changes.py`）
 - `docs/`: 構成・ロール・セットアップ・ツール・現状のドキュメント
-- `test/`: インストーラー・プロファイル・各コマンド・パッチの自動テスト
+- `test/`: インストーラー・プロファイル・各コマンド・パッチ・個人情報検査の自動テスト
+- `.githooks/`・`.github/workflows/`: コミット前と CI の検査
 - `local/`・`local.env`: 個人設定とプロファイル上書き置き場（git 管理外）
 
 ## テスト
@@ -31,12 +32,16 @@
 bash test/install.test.sh
 bash test/profiles.test.sh
 bash test/tools.test.sh
+bash test/privacy-check.sh
+bash test/privacy-check.sh --history HEAD
 PY=~/.local/share/uv/tools/cli-agent-orchestrator/bin/python
 for t in test/*_test.py; do PYTHONDONTWRITEBYTECODE=1 $PY "$t"; done
 # 実機の herdr を使う確認（別名の herdr セッションで動く）: test/herdr_pane_live.py
 ```
 
 - `test/herdr_pane_live.py` は実機の herdr を操作するため、通常のテストでは実行しない。
+
+コミット前の検査を有効にするには、各クローンで一度 `git config core.hooksPath .githooks` を実行する。
 
 ## 変更するときの決まり
 
