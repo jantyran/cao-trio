@@ -13,6 +13,8 @@
 - **3 系統 30 体のプロファイルと自動検証**: リーダー 3 体＋ワーカー 27 体の構成。実装（`workspace-write`）とレビュー・調査（`read-only`）の権限分離、および `test/profiles.test.sh` による frontmatter・リーダー規約本文・共通節の自動検証。
 - **トークン節約重視のモデルルーティング**: 実装は `codex_luna_coder` / `codex_terra_coder` を優先し、レビューは原則 `codex_sol_reviewer`（effort medium）、重要変更は `codex_sol_deep_reviewer`（effort high）が担当。luna は 1 回、他は 2 回差し戻された場合のみ上位モデル（`terra` / `sol` / `astra`）へ段階的に格上げ。
 - **herdr バックエンドでの 2×2 ペイン分割と状態復帰パッチ**:
+  - `cao-2.5.4-herdr-pane-liveness.patch`: ペインの生存判定で動作中のワーカーの記録を保持。
+  - `cao-2.5.4-codex-error-cell.patch`: Codex のエラーセルを失敗として報告。
   - `cao-2.5.4-herdr-pane-spawn.patch`: ワーカーをリーダーと同じタブ内の 2×2 ペインに配置。
   - `cao-2.5.4-herdr-codex-status.patch`: herdr で Codex ワーカーが `processing` のまま戻らなくなる問題を、300 秒経過後の画面再確認（30 秒間隔）で解消。
   - `cao-2.5.4-codex-rollout-output.patch`: handoff の結果を、codex の会話記録（rollout）から読む。読めなければ画面から切り出す。
@@ -28,8 +30,10 @@
 
 | 課題 | 原因・詳細 | 回避策・扱い |
 |---|---|---|
+| 動作中のワーカーの記録が消える | 生存判定がタブのみを見てペインを見ない | herdr-pane-liveness パッチで生存ラベルを確認。cao-server の再起動後に有効。stale pane の再解決失敗時は次の再接続まで見送る |
+| cao-server の二重登録 | ユーザー用とシステム用の systemd に二重登録すると片方の起動失敗と起動時の掃除が繰り返される | 片方だけ有効にする。`systemctl is-enabled cao-server` と `systemctl --user is-enabled cao-server` で確認 |
 | inbox の `delivered` が受信を保証しない | CAO の `inbox_service` はペインへの送信処理を行う前に状態を `DELIVERED` に更新するため、受信側 CLI が実際にテキストを受け取ったかは確かめていない | 応答がない場合は `cao-trace <terminal_id>` やワーカーのペイン画面を確認する |
-| Codex ワーカーの `handoff` 結果の本文が切れることがある | Codex ワーカーに対する `handoff` の戻り値が、画面末尾のステータス行だけを拾い、報告の本文が欠ける場合がある | パッチ cao-2.5.4-codex-rollout-output で対応済み。cao-server の再起動後に有効。境界を記録できないときは、今までどおり画面から切り出す |
+| Codex ワーカーの `handoff` 結果の本文が切れることがある | Codex ワーカーに対する `handoff` の戻り値が、画面末尾のステータス行だけを拾い、報告の本文が欠ける場合がある | rollout パッチ適用後もステータス行だけが返る未解決の例あり。境界を記録できないときは画面から切り出す |
 | Codex が利用上限で止まっても `handoff` が成功を返す | 利用上限の画面（`■` のエラーセル）を「完了」とみなし、結果が空になる | パッチ cao-2.5.4-codex-error-cell で対応（未適用なら `cao-patch` を実行し、cao-server の再起動後に有効）。`handoff` は失敗となり、メッセージに上限の文が入る |
 | リーダーが作業中のあいだは `send_message` が届かない | CAO の inbox 配送は受信側が待機中（IDLE / COMPLETED）のときだけ行われる（仕様どおりの動作） | リーダーのターンが終わって入力待ちに戻ると自動で配送される |
 | `cao-recap` の対象が Claude のリーダーのみ | `~/.claude/projects/` の JSONL 履歴を読む実装のため、予備リーダー（`agy_opus_lead` / `codex_sol_lead`）の会話は要約されない | 予備リーダー使用時は `.cao/tasks/` の指示書で文脈を引き継ぐ |
@@ -46,6 +50,7 @@
 
 | 日付 | 内容 |
 |---|---|
+| 2026-11-30 | ペインの生存判定とワーカーの画面確認を追加 |
 | 2026-11-30 | MIT ライセンスと個人情報の自動検査を追加 |
 | 2026-11-18 | レビューの effort を重要度に応じて分け、luna の選定・格上げ基準を明確化 |
 | 2026-11-18 | Codex の利用上限（`■` のエラーセル）を ERROR にし、`handoff` の失敗メッセージに本文を入れるパッチ（codex-error-cell）を追加 |

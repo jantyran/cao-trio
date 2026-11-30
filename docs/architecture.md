@@ -125,7 +125,7 @@ CAO 本体（2.5.4）の `site-packages/cli_agent_orchestrator` に対する修�
 - `bin/cao-patch` はインストール済みの CAO バージョンが `2.5.4` であることを確かめ、`patches/cao-2.5.4-*.patch` を**ファイル名の辞書順**に `patch -p1` で適用する。
 - `bin/cao-patch --check` は全パッチの適用状態を確認し、1 つでも未適用があれば終了コード `1` を返す。`cao-doctor`（`terminal.backend = herdr` のとき）も内部で `--check` を呼び、未適用なら警告を出す。
 - `bin/cao-patch --reverse` は逆順にパッチを外す。
-- 現在のパッチ: `herdr-pane-spawn`（ペイン生成）、`herdr-codex-status`（Codex の状態の再確認）、`codex-rollout-output`（Codex の結果の取得）、`codex-error-cell`（Codex の利用上限などのエラーセルを ERROR にし、`handoff` の失敗メッセージに本文を入れる）。
+- 現在の 5 パッチ: `herdr-pane-liveness`（ペインの生存判定）、`herdr-pane-spawn`（ペイン生成）、`herdr-codex-status`（Codex の状態の再確認）、`codex-rollout-output`（Codex の結果の取得）、`codex-error-cell`（Codex の利用上限などのエラーセルを ERROR にし、`handoff` の失敗メッセージに本文を入れる）。
 - パッチは Python コードを変更するため、**適用後に `cao-server` を再起動するまで稼働中のサーバーには反映されない**。
 
 ### 同梱パッチ一覧
@@ -133,5 +133,7 @@ CAO 本体（2.5.4）の `site-packages/cli_agent_orchestrator` に対する修�
 | パッチファイル | 対象ファイル | 内容 |
 |---|---|---|
 | `cao-2.5.4-herdr-codex-status.patch` | `providers/codex.py` | herdr バックエンドで Codex のネイティブ状態が `working`（`PROCESSING`）のまま戻らなくなる問題への対策。`PROCESSING` が 300 秒続いた場合、30 秒ごとに画面バッファ（`_resolve_buffer`）を読み直してフッターや入力欄プロンプトから実際の状態を判定し、入力待ちなら `IDLE` / `COMPLETED` に戻す |
+| `cao-2.5.4-herdr-pane-liveness.patch` | `services/herdr_inbox_service.py` | タブとペインのラベルでワーカーの生存を判定し、取得失敗時は記録の削除を見送る |
 | `cao-2.5.4-herdr-pane-spawn.patch` | `backends/herdr_backend.py`, `backends/factory.py` | `terminal.spawn_mode = pane` のとき、ワーカーを新規タブではなく最初のタブ（リーダーのタブ）内のペイン分割（最大 4 ペイン・2×2 グリッド）で起動し、ペインラベルで識別できるようにする |
 | `cao-2.5.4-codex-rollout-output.patch` | `providers/codex.py` | handoff の結果を、codex の会話記録（rollout）から読む。読めなければ画面から切り出す |
+| `cao-2.5.4-codex-error-cell.patch` | `providers/codex.py` | Codex のエラーセルを失敗として報告する |

@@ -1,0 +1,125 @@
+--- a/services/herdr_inbox_service.py
++++ b/services/herdr_inbox_service.py
+@@ -793,8 +793,7 @@
+ 
+             # Re-map renumbered-but-live panes instead of deleting. A live tab
+             # label means the pane_id was renumbered, not closed: re-resolve the
+-            # current pane_id and update both maps. Only when re-resolution fails
+-            # do we fall through to the delete path.
++            # current pane_id and update both maps. Defer when lookup fails.
+             term_live = self._label_still_live(term_window) if term_window else False
+             if term_live is None:
+                 logger.warning(
+@@ -817,11 +816,12 @@
+                 except Exception as e:
+                     logger.warning(
+                         "Reconcile: tab %s live but pane re-resolve failed for %s (%s); "
+-                        "deleting",
++                        "deferring stale-pane cleanup",
+                         term_window,
+                         terminal_id,
+                         e,
+                     )
++                    continue
+                 else:
+                     self._pane_to_terminal.pop(pane_id, None)
+                     self._pane_to_terminal[new_pane_id] = terminal_id
+@@ -835,7 +835,7 @@
+                     remapped += 1
+                     continue
+ 
+-            # Tab label genuinely gone (or re-resolve failed): prune maps and
++            # Tab label genuinely gone: prune maps and
+             # delete the orphaned DB record.
+             self._pane_to_terminal.pop(pane_id, None)
+             self._terminal_to_pane.pop(terminal_id, None)
+@@ -1002,23 +1002,34 @@
+         """Return current Herdr tab labels, or None when liveness is unknown."""
+ 
+         try:
+-            result = subprocess.run(
+-                ["herdr", "--session", self._herdr_session, "tab", "list"],
+-                capture_output=True,
+-                text=True,
+-                timeout=10,
+-            )
+-            if result.returncode != 0:
+-                logger.warning(
+-                    "_live_tab_labels: herdr tab list failed (rc=%s): %s",
+-                    result.returncode,
+-                    result.stderr.strip(),
++            labels: Set[str] = set()
++            for kind in ("tab", "pane"):
++                result = subprocess.run(
++                    ["herdr", "--session", self._herdr_session, kind, "list"],
++                    capture_output=True, text=True, timeout=10,
+                 )
+-                return None
+-            tab_data = json.loads(result.stdout)
+-            tabs = tab_data.get("result", {}).get("tabs", [])
+-            return {str(tab.get("label") or "") for tab in tabs if tab.get("label")}
+-        except (subprocess.SubprocessError, json.JSONDecodeError, KeyError, OSError) as e:
++                if result.returncode != 0:
++                    logger.warning("_live_tab_labels: herdr %s list failed (rc=%s): %s", kind, result.returncode, result.stderr.strip())
++                    return None
++                items = json.loads(result.stdout)["result"][kind + "s"]
++                if not isinstance(items, list):
++                    logger.warning("_live_tab_labels: invalid herdr %s list", kind)
++                    return None
++                for item in items:
++                    if not isinstance(item, dict):
++                        logger.warning("_live_tab_labels: invalid herdr %s item", kind)
++                        return None
++                    label = item.get("label")
++                    if label is not None and not isinstance(label, str):
++                        logger.warning("_live_tab_labels: invalid herdr %s label", kind)
++                        return None
++                    if label:
++                        if kind == "pane" and (not isinstance(item.get("workspace_id"), str) or not item["workspace_id"]):
++                            logger.warning("_live_tab_labels: invalid herdr pane workspace_id")
++                            return None
++                        labels.add(label)
++            return labels
++        except (subprocess.SubprocessError, json.JSONDecodeError, KeyError, OSError, TypeError) as e:
+             logger.warning("_live_tab_labels: could not query herdr (%s)", e)
+             return None
+ 
+@@ -1036,7 +1047,8 @@
+             return None
+         workspaces = snapshot.get("workspaces")
+         tabs = snapshot.get("tabs")
+-        if not isinstance(workspaces, list) or not isinstance(tabs, list):
++        panes = snapshot.get("panes")
++        if not isinstance(workspaces, list) or not isinstance(tabs, list) or not isinstance(panes, list):
+             return None
+ 
+         workspace_ids: Set[str] = set()
+@@ -1050,9 +1062,6 @@
+                 return None
+             workspace_ids.add(workspace_id)
+ 
+-        if not workspace_ids:
+-            return set()
+-
+         labels: Set[str] = set()
+         for tab in tabs:
+             if not isinstance(tab, dict):
+@@ -1063,6 +1072,18 @@
+             if not isinstance(label, str) or not label:
+                 return None
+             labels.add(label)
++        for pane in panes:
++            if not isinstance(pane, dict):
++                return None
++            label = pane.get("label")
++            if label is not None and not isinstance(label, str):
++                return None
++            if label:
++                workspace_id = pane.get("workspace_id")
++                if not isinstance(workspace_id, str) or not workspace_id:
++                    return None
++                if workspace_id in workspace_ids:
++                    labels.add(label)
+         return labels
+ 
+     def _resolve_session_from_herdr(self, workspace_id: str) -> Optional[str]:

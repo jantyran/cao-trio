@@ -408,6 +408,7 @@ class LifecycleTest(unittest.TestCase):
             shutil.copytree(PKG / 'backends', pkg / 'backends')
             (pkg / 'services').mkdir()
             shutil.copy2(PKG / 'services/agent_step.py', pkg / 'services/agent_step.py')
+            shutil.copy2(PKG / 'services/herdr_inbox_service.py', pkg / 'services/herdr_inbox_service.py')
             for file in reversed(PATCHES):
                 command = ['patch', '--batch', '--silent', '-F0', '-p1', '-R', '-i', str(file)]
                 if subprocess.run(command + ['--dry-run'], cwd=pkg, capture_output=True).returncode == 0:  # not applied yet on a fresh install

@@ -143,6 +143,7 @@ assign 時の決まり:
 - 依頼文に「終わったら `send_message` で <自分の terminal_id（環境変数 `CAO_TERMINAL_ID` の値）> に結果を送る」と必ず書く。
 - 結果を受けたら diff とテストを確認してから `delete_terminal` で片付ける。ただしユーザーが「残して」「画面で見たい」と言った worker は、ユーザーの指示まで残す。
 - 報告の最後に、残っている worker の terminal_id 一覧を書く（なければ「なし」）。
+- handoff が失敗・timeout したとき、および最後の報告で「残っているワーカーなし」と書く前に、CAO の記録だけでなく実際の画面（herdr なら `herdr --session cao pane list`、tmux なら `tmux list-panes -a`）も確かめる。自分が起動したワーカーで、作業が終わり待機中と確認できたものだけを閉じる。
 
 assign した worker の画面は、herdr ならワークスペース `cao-<セッション名>` 内のタブ、tmux なら `cao-agents` ウィンドウ（Ctrl-b 1）で見られる。
 

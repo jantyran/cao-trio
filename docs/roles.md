@@ -118,6 +118,7 @@
 | `assign` | (1) 独立した仕事を並列に進める (2) 長い作業（目安 10 分超）で待つ間にリーダーが別作業を進める (3) ユーザーが「作業を画面で見たい」「worker を残して」と指定したとき |
 
 - `assign` 時は依頼文に `send_message` の送信先（リーダー自身の `CAO_TERMINAL_ID`）を明記し、結果確認後に `delete_terminal` で片付ける（残す指示がある場合を除く）。
+- handoff が失敗・timeout したとき、および最後の報告で「残っているワーカーなし」と書く前に、CAO の記録だけでなく実際の画面（herdr なら `herdr --session cao pane list`、tmux なら `tmux list-panes -a`）も確かめる。自分が起動したワーカーで、作業が終わり待機中と確認できたものだけを閉じる。
 
 ## 分割して並列に進めるか（fan-out と worktree）
 

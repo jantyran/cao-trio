@@ -25,6 +25,7 @@ class PatchTest(unittest.TestCase):
         shutil.copytree(original / 'providers', self.pkg / 'providers')
         (self.pkg / 'services').mkdir()
         shutil.copy2(original / 'services/agent_step.py', self.pkg / 'services/agent_step.py')
+        shutil.copy2(original / 'services/herdr_inbox_service.py', self.pkg / 'services/herdr_inbox_service.py')
         for applied_patch in reversed(sorted((REPO / 'patches').glob('cao-2.5.4-*.patch'))):
             command = ['patch', '--batch', '--silent', '--no-backup-if-mismatch', '-F0', '-p1', '-R', '--forward', '-i', str(applied_patch)]
             if subprocess.run(command + ['--dry-run'], cwd=self.pkg, capture_output=True).returncode == 0:
