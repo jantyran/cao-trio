@@ -53,6 +53,8 @@ cao-patch
 cao-patch --reverse
 ```
 
+パッチを更新したときは、古い版が適用されたままだと `cao-patch` が「一致しません」で止まる。`uv tool install --force cli-agent-orchestrator==2.5.4` で入れ直してから `cao-patch` を実行し、その後 cao-server を再起動する。
+
 ### `cao-server` 再起動時の注意と手順
 
 パッチを適用・逆適用したあとは、`cao-server` を再起動するまで稼働中のサーバーには反映されない。

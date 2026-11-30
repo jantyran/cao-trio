@@ -1,89 +1,120 @@
 --- a/providers/codex.py
 +++ b/providers/codex.py
-@@ -2,4 +2,8 @@
- 
+@@ -3,2 +3,7 @@
  import asyncio
 +import copy
 +import hashlib
 +import json
 +import subprocess
++from typing import NamedTuple
  import logging
- import os
-@@ -30,4 +34,40 @@
+@@ -32,2 +37,65 @@
  
- logger = logging.getLogger(__name__)
++class _RolloutScan(NamedTuple):
++    paths: set[Path]
++    processes: dict[int, tuple[int, set[Path]]]
++    deleted: set[Path]
++    sessions_root: Path
++
 +
 +def _codex_rollout_paths(shell_pid: int, *, proc_root: Path = Path("/proc"),
-+                         sessions_root: Optional[Path] = None) -> set[Path]:
++                         sessions_root: Optional[Path] = None) -> _RolloutScan:
 +    """Find open rollouts belonging only to Codex descendants of this pane."""
 +    if sessions_root is None:
 +        sessions_root = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "sessions"
-+    paths: set[Path] = set()
-+    pending = [shell_pid]
-+    seen: set[int] = set()
-+    try:
-+        sessions_root = sessions_root.resolve()
-+        while pending:
-+            pid = pending.pop()
-+            if pid in seen:
-+                continue
-+            seen.add(pid)
-+            process = proc_root / str(pid)
-+            # Children may have been spawned by any thread in the process.
-+            for task in (process / "task").iterdir():
-+                pending.extend(int(child) for child in (task / "children").read_text().split())
-+            if (process / "exe").readlink().name != "codex":
-+                continue
-+            for fd in (process / "fd").iterdir():
-+                try:
-+                    target = fd.readlink()
-+                except FileNotFoundError:  # descriptor closed during the scan
++    sessions_root = sessions_root.resolve()
++    for attempt in range(3):
++        paths: set[Path] = set()
++        processes: dict[int, tuple[int, set[Path]]] = {}
++        deleted: set[Path] = set()
++        pending = [shell_pid]
++        seen: set[int] = set()
++        try:
++            while pending:
++                pid = pending.pop()
++                if pid in seen:
 +                    continue
-+                if target.name.startswith("rollout-") and target.suffix == ".jsonl":
-+                    target = target.resolve()
-+                    if target.is_relative_to(sessions_root):
-+                        paths.add(target)
-+    except (OSError, ValueError):
-+        # An incomplete scan cannot establish that the candidate is unique.
-+        return set()
-+    return paths
++                seen.add(pid)
++                process = proc_root / str(pid)
++                for task in (process / "task").iterdir():
++                    pending.extend(int(child) for child in (task / "children").read_text().split())
++                if (process / "exe").readlink().name != "codex":
++                    continue
++                starttime = int((process / "stat").read_text().rsplit(")", 1)[1].split()[19])
++                owned: set[Path] = set()
++                processes[pid] = (starttime, owned)
++                for fd in (process / "fd").iterdir():
++                    try:
++                        target = fd.readlink()
++                    except FileNotFoundError:
++                        continue  # descriptor closed during the scan
++                    is_deleted = str(target).endswith(" (deleted)")
++                    if is_deleted:
++                        target = Path(str(target)[:-10])
++                    if target.name.startswith("rollout-") and target.suffix == ".jsonl":
++                        target = target.resolve()
++                        if target.is_relative_to(sessions_root):
++                            if is_deleted:
++                                deleted.add(target)
++                            else:
++                                paths.add(target)
++                                owned.add(target)
++            return _RolloutScan(paths, processes, deleted, sessions_root)
++        except (FileNotFoundError, ProcessLookupError):
++            if attempt == 2:
++                raise
 +
- 
++
++def _existing_rollouts(root: Path) -> set[Path]:
++    def fail(error):
++        raise error
++    return {Path(directory, name).resolve()
++            for directory, _, names in os.walk(root, onerror=fail)
++            for name in names if name.startswith("rollout-") and name.endswith(".jsonl")}
++
++
  # Regex patterns for Codex output analysis
-@@ -1187,4 +1227,6 @@
-         self._buffer_epoch: Optional[int] = None
+@@ -1188,2 +1254,5 @@
          self._dispatch_message: Optional[str] = None
 +        self._rollout_dispatch_message: Optional[str] = None
 +        self._rollout_dispatch_boundary: Optional[tuple[Path, int, int, int, bytes]] = None
++        self._rollout_first_process: Optional[tuple[int, int, set[Path]]] = None
          self._pre_dispatch_body: Optional[tuple[str, ...]] = None
-         self._attribution_available = False
-@@ -1221,4 +1263,6 @@
-             self._pre_dispatch_body = None
+@@ -1222,2 +1291,5 @@
              self._attribution_available = False
 +            self._rollout_dispatch_message = None
 +            self._rollout_dispatch_boundary = None
++            self._rollout_first_process = None
  
-     def mark_input_received(self) -> None:
-@@ -1230,4 +1274,6 @@
-             self._pre_dispatch_body = None
+@@ -1231,2 +1303,5 @@
              self._attribution_available = False
 +            self._rollout_dispatch_message = None
 +            self._rollout_dispatch_boundary = None
++            self._rollout_first_process = None
  
-     def mark_redelivery_received(self) -> None:
-@@ -1238,7 +1284,27 @@
-             self._pre_dispatch_body = None
+@@ -1239,2 +1314,5 @@
              self._attribution_available = False
 +            self._rollout_dispatch_message = None
 +            self._rollout_dispatch_boundary = None
++            self._rollout_first_process = None
  
-     def record_dispatched_message(self, message: str) -> None:
+@@ -1242,2 +1320,30 @@
          """Record the effective dispatch and a pre-send rendered baseline."""
 +        with self._dispatch_lock:
 +            self._rollout_dispatch_message = message
 +            self._rollout_dispatch_boundary = None
++            self._rollout_first_process = None
 +            try:
-+                path = self._rollout_path()
++                shell_pid = self._rollout_shell_pid()
++                scan = _codex_rollout_paths(shell_pid) if shell_pid is not None else None
++                if scan is not None and len(scan.processes) == 1:
++                    pid, (starttime, _) = next(iter(scan.processes.items()))
++                    try:
++                        known = _existing_rollouts(scan.sessions_root) | scan.paths | scan.deleted
++                        self._rollout_first_process = (pid, starttime, known)
++                    except OSError:
++                        logger.debug("Could not enumerate Codex rollouts", exc_info=True)
++                path = self._rollout_path(scan) if scan and scan.paths else None
 +                if path is not None:
 +                    with path.open("rb") as stream:
 +                        stat = os.fstat(stream.fileno())
@@ -98,9 +129,7 @@
 +            except Exception:
 +                logger.debug("Could not capture Codex rollout boundary", exc_info=True)
          if not self._ends_turns_with_footer:
-             return
-@@ -2457,4 +2523,161 @@
-         return "\n".join(composer_lines).rstrip()
+@@ -2458,2 +2560,185 @@
  
 +    def _rollout_shell_pid(self) -> Optional[int]:
 +        """Resolve this terminal's shell, never an unscoped foreground process."""
@@ -172,13 +201,15 @@
 +        pid = int(pid)
 +        return pid if pid > 0 else None
 +
-+    def _rollout_path(self) -> Optional[Path]:
++    def _rollout_path(self, scan=None) -> Optional[Path]:
 +        """Return the single main rollout open in this pane's Codex processes."""
-+        pid = self._rollout_shell_pid()
-+        if pid is None:
-+            return None
++        if scan is None:
++            pid = self._rollout_shell_pid()
++            if pid is None:
++                return None
++            scan = _codex_rollout_paths(pid)
 +        paths = set()
-+        for path in _codex_rollout_paths(pid):
++        for path in scan.paths:
 +            with path.open("rb") as stream:
 +                row = json.loads(stream.readline(64 * 1024))
 +            if not isinstance(row, dict) or row.get("type") != "session_meta":
@@ -199,28 +230,46 @@
 +            dispatch_id = self._logical_dispatch_id
 +            dispatched = self._rollout_dispatch_message
 +            boundary = self._rollout_dispatch_boundary
-+        if boundary is None or not dispatched or not dispatched.strip():
++            first_process = self._rollout_first_process
++        if (boundary is None and first_process is None) or not dispatched or not dispatched.strip():
 +            return None
 +        expected = " ".join(dispatched.split())
 +        try:
-+            path, device, inode, offset, digest = boundary
-+            if self._rollout_path() != path:
++            shell_pid = self._rollout_shell_pid()
++            if shell_pid is None:
 +                return None
++            scan = _codex_rollout_paths(shell_pid)
++            path = self._rollout_path(scan)
++            if path is None:
++                return None
++            use_boundary = boundary is not None and path == boundary[0]
++            if use_boundary:
++                _, device, inode, offset, digest = boundary
++            else:
++                if first_process is None or scan.deleted or first_process[0] not in scan.processes:
++                    return None
++                starttime, owned = scan.processes[first_process[0]]
++                if starttime != first_process[1] or path not in owned or path in first_process[2]:
++                    return None
++                offset = 0
 +            with path.open("rb") as stream:
 +                stat = os.fstat(stream.fileno())
-+                if (stat.st_dev, stat.st_ino) != (device, inode):
++                if use_boundary and (stat.st_dev, stat.st_ino) != (device, inode):
 +                    return None
 +                length = stat.st_size - offset
 +                # ponytail: if the boundary falls outside the 4 MiB tail, use the screen.
 +                if length <= 0 or length > 4 * 1024 * 1024:
 +                    return None
-+                stream.seek(max(0, offset - 4096))
-+                if hashlib.sha256(stream.read(min(offset, 4096))).digest() != digest:
-+                    return None  # same inode may have been truncated and rewritten
++                if use_boundary:
++                    stream.seek(max(0, offset - 4096))
++                    if hashlib.sha256(stream.read(min(offset, 4096))).digest() != digest:
++                        return None  # same inode may have been truncated and rewritten
 +                stream.seek(offset)
 +                lines = stream.read(length).splitlines(keepends=True)
 +            answer = None
 +            matched = False
++            matches = 0
++            prior_final = False
 +            for line in lines:
 +                if not line.endswith(b"\n"):
 +                    continue  # an unfinished record may still be growing
@@ -239,10 +288,15 @@
 +                        text = " ".join(text.split())
 +                        # Compare the complete request, allowing CAO's appended callback.
 +                        matched = text == expected or text.startswith(expected + " [Assigned by terminal ")
++                        if matched:
++                            matches += 1
++                            if not use_boundary and (matches > 1 or prior_final):
++                                return None
 +                        continue
 +                    if payload.get("role") != "assistant" or payload.get("phase") not in (None, "final", "final_answer"):
 +                        continue
 +                    if not matched:
++                        prior_final = True
 +                        continue
 +                    text = "".join(item["text"] for item in payload["content"]
 +                                   if item.get("type") == "output_text")
@@ -252,7 +306,8 @@
 +            with self._dispatch_lock:
 +                if (self._logical_dispatch_id != dispatch_id
 +                        or self._rollout_dispatch_message != dispatched
-+                        or self._rollout_dispatch_boundary is not boundary):
++                        or self._rollout_dispatch_boundary is not boundary
++                        or self._rollout_first_process is not first_process):
 +                    return None
 +            return answer
 +        except Exception:
@@ -260,20 +315,16 @@
 +            return None
 +
      def extract_last_message_from_script(self, script_output: str) -> str:
-         """Extract Codex's final response from terminal output.
-@@ -2468,4 +2691,8 @@
-         Fallback: use assistant marker based extraction when no user message is found.
+@@ -2469,2 +2755,6 @@
          """
 +        answer = self._last_rollout_answer()
 +        if answer is not None:
 +            return answer
 +
          # Strip ALL terminal escape sequences, not just SGR colour codes. The
-         # narrow ANSI_CODE_PATTERN (``\x1b[...m``) leaves cursor-movement (H),
-@@ -2603,4 +2830,6 @@
-             self._pre_dispatch_body = None
+@@ -2604,2 +2894,5 @@
              self._attribution_available = False
 +            self._rollout_dispatch_message = None
 +            self._rollout_dispatch_boundary = None
++            self._rollout_first_process = None
          # Remove the developer_instructions temp file written by _build_codex_command, if any --
-         # same convention claude_code.py's own cleanup() uses for its analogous .prompt file.

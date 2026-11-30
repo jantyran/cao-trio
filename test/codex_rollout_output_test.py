@@ -80,6 +80,7 @@ class RolloutTest(unittest.TestCase):
         (path / 'task' / str(pid) / 'children').write_text(' '.join(map(str, children)))
         (path / 'fd').mkdir()
         (path / 'exe').symlink_to('/usr/bin/' + name)
+        (path / 'stat').write_text(f'{pid} ({name}) S ' + '0 ' * 18 + '123 0\n')
 
     def link(self, pid, target, fd='7'):
         (self.proc / str(pid) / 'fd' / fd).symlink_to(target)
@@ -94,6 +95,271 @@ class RolloutTest(unittest.TestCase):
 
     def output(self):
         return self.provider.extract_last_message_from_script(SCREEN)
+
+    def test_first_dispatch_reads_new_rollout(self):
+        (self.proc / '11/fd/7').unlink()
+        self.file.unlink()
+        self.provider.record_dispatched_message('task')
+        row = json.loads(message('', phase='final_answer'))
+        row['payload']['content'] = [{'type': 'output_text', 'text': 'Long\n'},
+                                     {'type': 'output_text', 'text': 'answer' * 1000}]
+        write_rollout(self.file, message('instructions', role='user') +
+                      message('task', role='user') + json.dumps(row) + '\n')
+        self.link(11, self.file)
+        self.assertEqual(self.output(), 'Long\n' + 'answer' * 1000)
+
+    def test_old_open_rollout_then_new_rollout(self):
+        self.provider.record_dispatched_message('task')
+        (self.proc / '11/fd/7').unlink()
+        new = self.file.with_name('rollout-new.jsonl')
+        write_rollout(new, message('task', role='user') + message('New answer'))
+        self.link(11, new)
+        self.assertEqual(self.output(), 'New answer')
+
+    def test_old_open_rollout_without_new_rollout(self):
+        write_rollout(self.file, message('task', role='user') + message('Old answer'))
+        self.provider.record_dispatched_message('task')
+        self.assertIn('Screen fallback', self.output())
+
+    def test_boundary_allows_repeated_request_after_dispatch(self):
+        write_rollout(self.file, message('task', role='user') + message('Old'))
+        self.provider.record_dispatched_message('task')
+        self.append(message('task', role='user') + message('New'))
+        self.assertEqual(self.output(), 'New')
+
+    def test_deleted_fd_with_existing_replacement_appended(self):
+        (self.proc / '11/fd/7').unlink()
+        self.link(11, str(self.file) + ' (deleted)')
+        self.provider.record_dispatched_message('task')
+        (self.proc / '11/fd/7').unlink()
+        self.link(11, self.file)
+        self.append(message('task', role='user') + message('Old'))
+        self.assertIn('Screen fallback', self.output())
+
+    def test_multiple_codex_reverse_order_at_dispatch(self):
+        (self.proc / '11/fd/7').unlink()
+        self.file.unlink()
+        self.process(12, [], 'codex')
+        (self.proc / '10/task/10/children').write_text('12 11')
+        self.provider.record_dispatched_message('task')
+        (self.proc / '10/task/10/children').write_text('11')
+        self.first_answer()
+        self.assertIn('Screen fallback', self.output())
+
+    def first_dispatch(self):
+        (self.proc / '11/fd/7').unlink()
+        self.file.unlink()
+        self.provider.record_dispatched_message('task')
+
+    def first_answer(self, data=None):
+        write_rollout(self.file, data if data is not None else
+                      message('task', role='user') + message('Answer'))
+        self.link(11, self.file)
+
+    def test_first_dispatch_rejects_preexisting_rollout(self):
+        (self.proc / '11/fd/7').unlink()
+        write_rollout(self.file, message('task', role='user') + message('Old'))
+        self.provider.record_dispatched_message('task')
+        self.link(11, self.file)
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_deleted_fd_on_read(self):
+        self.first_dispatch()
+        self.first_answer()
+        self.link(11, str(self.file) + ' (deleted)', '8')
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_allows_codex_child_on_read(self):
+        self.first_dispatch()
+        self.first_answer()
+        self.process(12, [], 'codex')
+        (self.proc / '11/task/11/children').write_text('12')
+        self.assertEqual(self.output(), 'Answer')
+
+    def test_first_dispatch_rejects_forked_history(self):
+        self.first_dispatch()
+        self.first_answer(message('Old') + message('task', role='user') + message('Answer'))
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_enumeration_failure(self):
+        (self.proc / '11/fd/7').unlink()
+        with patch.object(codex, '_existing_rollouts', side_effect=PermissionError):
+            self.provider.record_dispatched_message('task')
+        self.first_answer()
+        self.assertIn('Screen fallback', self.output())
+
+    def test_deleted_fd_at_dispatch_with_replacement_file(self):
+        (self.proc / '11/fd/7').unlink()
+        self.link(11, str(self.file) + ' (deleted)')
+        self.provider.record_dispatched_message('task')
+        (self.proc / '11/fd/7').unlink()
+        self.file.unlink()
+        self.first_answer()
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_deleted_fd_with_replacement_on_read(self):
+        self.first_dispatch()
+        self.first_answer()
+        self.file.unlink()
+        write_rollout(self.file, message('task', role='user') + message('Answer'))
+        self.link(11, str(self.file) + ' (deleted)', '8')
+        self.assertIn('Screen fallback', self.output())
+
+    def test_boundary_scan_retries_disappearing_child(self):
+        original = Path.read_text
+        calls = []
+        def read(path, *args, **kwargs):
+            if path == self.proc / '11/task/11/children' and not calls:
+                calls.append(1)
+                raise FileNotFoundError()
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'read_text', read):
+            self.assertEqual(self.output(), 'Rollout answer')
+        self.assertEqual(len(calls), 1)
+
+    def test_scan_retries_disappearing_child(self):
+        self.first_dispatch()
+        self.first_answer()
+        original = Path.read_text
+        calls = []
+        def read(path, *args, **kwargs):
+            if path == self.proc / '11/task/11/children' and not calls:
+                calls.append(1)
+                raise ProcessLookupError()
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'read_text', read):
+            self.assertEqual(self.output(), 'Answer')
+        self.assertEqual(len(calls), 1)
+
+    def test_scan_gives_up_after_three_disappearances(self):
+        self.first_dispatch()
+        self.first_answer()
+        original = Path.read_text
+        calls = []
+        def read(path, *args, **kwargs):
+            if path == self.proc / '11/task/11/children':
+                calls.append(1)
+                raise FileNotFoundError()
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'read_text', read):
+            self.assertIn('Screen fallback', self.output())
+        self.assertEqual(len(calls), 3)
+
+    def test_scan_does_not_retry_permission_error(self):
+        self.first_dispatch()
+        self.first_answer()
+        original = Path.read_text
+        calls = []
+        def read(path, *args, **kwargs):
+            if path == self.proc / '11/task/11/children':
+                calls.append(1)
+                raise PermissionError()
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'read_text', read):
+            self.assertIn('Screen fallback', self.output())
+        self.assertEqual(len(calls), 1)
+
+    def test_first_dispatch_rejects_changed_starttime(self):
+        self.first_dispatch()
+        self.first_answer()
+        (self.proc / '11/stat').write_text('11 (codex) S ' + '0 ' * 18 + '456 0\n')
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_replaced_process(self):
+        self.first_dispatch()
+        self.first_answer()
+        self.process(12, [], 'codex')
+        (self.proc / '10/task/10/children').write_text('12')
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_other_process_owner(self):
+        self.first_dispatch()
+        self.first_answer()
+        (self.proc / '11/fd/7').unlink()
+        self.process(12, [], 'codex')
+        (self.proc / '10/task/10/children').write_text('11 12')
+        self.link(12, self.file)
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_allows_non_codex_child(self):
+        self.first_dispatch()
+        self.process(12, [], 'helper')
+        (self.proc / '11/task/11/children').write_text('12')
+        self.first_answer()
+        self.assertEqual(self.output(), 'Answer')
+
+    def test_first_dispatch_rejects_resumed_answer(self):
+        self.first_dispatch()
+        self.first_answer(message('task', role='user') + message('Old') +
+                          message('task', role='user') + message('New'))
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_prior_final(self):
+        self.first_dispatch()
+        self.first_answer(message('Old', phase=None) + message('task', role='user') + message('New'))
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_later_user(self):
+        self.first_dispatch()
+        self.first_answer(message('task', role='user') + message('Answer') + message('next', role='user'))
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_missing_final(self):
+        self.first_dispatch()
+        self.first_answer(message('task', role='user') + message('Working', phase='commentary'))
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_mismatched_user(self):
+        self.first_dispatch()
+        self.first_answer(message('other', role='user') + message('Answer'))
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_multiple_rollouts(self):
+        self.first_dispatch()
+        self.first_answer()
+        other = self.file.with_name('rollout-other.jsonl')
+        write_rollout(other, '')
+        self.link(11, other, '8')
+        self.assertIn('Screen fallback', self.output())
+
+    def test_first_dispatch_rejects_oversize_rollout(self):
+        self.first_dispatch()
+        self.first_answer(message('task', role='user') + message('x' * (4 * 1024 * 1024)))
+        self.assertIn('Screen fallback', self.output())
+
+    def test_scan_failure_at_dispatch_does_not_recover(self):
+        (self.proc / '11/fd/7').unlink()
+        (self.proc / '11/task/11/children').unlink()
+        self.provider.record_dispatched_message('task')
+        (self.proc / '11/task/11/children').write_text('')
+        self.first_answer()
+        self.assertIn('Screen fallback', self.output())
+
+    def test_no_codex_at_dispatch_does_not_recover(self):
+        (self.proc / '11/fd/7').unlink()
+        (self.proc / '10/task/10/children').write_text('')
+        self.provider.record_dispatched_message('task')
+        (self.proc / '10/task/10/children').write_text('11')
+        self.first_answer()
+        self.assertIn('Screen fallback', self.output())
+
+    def test_multiple_codex_at_dispatch_does_not_recover(self):
+        (self.proc / '11/fd/7').unlink()
+        self.file.unlink()
+        self.process(12, [], 'codex')
+        (self.proc / '10/task/10/children').write_text('11 12')
+        self.provider.record_dispatched_message('task')
+        (self.proc / '10/task/10/children').write_text('11')
+        self.first_answer()
+        self.assertIn('Screen fallback', self.output())
+
+    def test_deleted_open_rollout_at_dispatch_does_not_recover(self):
+        (self.proc / '11/fd/7').unlink()
+        (self.proc / '11/fd/7').symlink_to(str(self.file) + ' (deleted)')
+        self.provider.record_dispatched_message('task')
+        (self.proc / '11/fd/7').unlink()
+        self.first_answer()
+        self.assertIn('Screen fallback', self.output())
 
     def test_prefers_last_final_answer_and_concatenates_text(self):
         row = json.loads(message('last', 4))
