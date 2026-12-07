@@ -17,6 +17,7 @@
    | `skills/{ponytail,ponytail-audit,ponytail-review}` | `<CAO_HOME_DIR>/skills/…` |
    | `bin/{cao-dev,cao-recap,cao-doctor,cao-models,cao-trace,cao-patch}` | `~/.local/bin/…` |
    | `codex/cao.config.toml`、`codex/cao-ro.config.toml` | `~/.codex/…` |
+   | `local/codex/{cao,cao-ro}.config.toml`（git 管理外、あれば優先） | `~/.codex/…`（書き込み可能な追加ディレクトリなど環境ごとの設定用） |
 
    リンク先に既存ファイルや別リンクがある場合は `.bak-YYYYmmddHHMMSS`（重複時は連番付き）に退避し、上書きしない。リンクは絶対パスのため、リポジトリを移動した場合は `./install.sh` を再実行する。
 

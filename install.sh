@@ -104,8 +104,11 @@ for dir in team claude codex agy; do link "$repo/agents/$dir" "$CAO_HOME_DIR/age
 link "$repo/local/agents" "$CAO_HOME_DIR/agents/local"
 for skill in ponytail ponytail-audit ponytail-review; do link "$repo/skills/$skill" "$CAO_HOME_DIR/skills/$skill"; done
 for cmd in cao-dev cao-recap cao-doctor cao-models cao-trace cao-patch; do link "$repo/bin/$cmd" "$HOME/.local/bin/$cmd"; done
-link "$repo/codex/cao.config.toml" "$HOME/.codex/cao.config.toml"
-link "$repo/codex/cao-ro.config.toml" "$HOME/.codex/cao-ro.config.toml"
+# local/codex（git 管理外）に同名ファイルがあれば、そちらを使う（環境ごとの追記用）
+for conf in cao.config.toml cao-ro.config.toml; do
+  src="$repo/codex/$conf"; [[ -f "$repo/local/codex/$conf" ]] && src="$repo/local/codex/$conf"
+  link "$src" "$HOME/.codex/$conf"
+done
 apply_codex_notice
 run cao config set agents.extra_dirs "$(json_array "$CAO_HOME_DIR/agents/local" "$CAO_HOME_DIR/agents/claude" "$CAO_HOME_DIR/agents/codex" "$CAO_HOME_DIR/agents/agy" "$CAO_HOME_DIR/agents/team")"
 run cao config set agents.disabled_dirs "$(json_array "$HOME/.kiro/agents" "$CAO_HOME_DIR/agent-store" "$CAO_HOME_DIR/agent-context")"
