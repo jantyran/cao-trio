@@ -103,7 +103,7 @@ json_array() {
 for dir in team claude codex agy; do link "$repo/agents/$dir" "$CAO_HOME_DIR/agents/$dir"; done
 link "$repo/local/agents" "$CAO_HOME_DIR/agents/local"
 for skill in ponytail ponytail-audit ponytail-review; do link "$repo/skills/$skill" "$CAO_HOME_DIR/skills/$skill"; done
-for cmd in cao-dev cao-recap cao-doctor cao-models cao-trace cao-patch; do link "$repo/bin/$cmd" "$HOME/.local/bin/$cmd"; done
+for cmd in cao-dev cao-recap cao-doctor cao-models cao-trace cao-patch cao-setup; do link "$repo/bin/$cmd" "$HOME/.local/bin/$cmd"; done
 # local/codex（git 管理外）に同名ファイルがあれば、そちらを使う（環境ごとの追記用）
 for conf in cao.config.toml cao-ro.config.toml; do
   src="$repo/codex/$conf"; [[ -f "$repo/local/codex/$conf" ]] && src="$repo/local/codex/$conf"
@@ -139,3 +139,4 @@ if [[ ! -e /etc/apparmor.d/bwrap ]]; then
 fi
 echo 'セッション終了後、必要に応じて実行: systemctl --user restart cao-server.service'
 echo 'node が systemd の PATH にない場合は docs/setup.md の手順を実施してください。'
+echo '個人設定は cao-setup で作れます。'

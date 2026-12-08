@@ -15,7 +15,7 @@
    | `agents/{team,claude,codex,agy}` | `<CAO_HOME_DIR>/agents/{team,claude,codex,agy}` |
    | `local/agents`（git 管理外、なければ作成） | `<CAO_HOME_DIR>/agents/local`（最優先で探索される） |
    | `skills/{ponytail,ponytail-audit,ponytail-review}` | `<CAO_HOME_DIR>/skills/…` |
-   | `bin/{cao-dev,cao-recap,cao-doctor,cao-models,cao-trace,cao-patch}` | `~/.local/bin/…` |
+   | `bin/{cao-dev,cao-recap,cao-doctor,cao-models,cao-trace,cao-patch,cao-setup}` | `~/.local/bin/…` |
    | `codex/cao.config.toml`、`codex/cao-ro.config.toml` | `~/.codex/…` |
    | `local/codex/{cao,cao-ro}.config.toml`（git 管理外、あれば優先） | `~/.codex/…`（書き込み可能な追加ディレクトリなど環境ごとの設定用） |
 
@@ -81,6 +81,8 @@ cao-doctor --save   # 問題がなければ現在のバージョン組み合わ�
 CLI を更新したあと問題なく動くことを確認したら、再度 `cao-doctor --save` を実行して記録を更新する。
 
 ## プロジェクト置き場と個人設定（`local.env`）
+
+`cao-setup` で個人設定を対話的に作成できます。
 
 リポジトリ直下の `local.env`（git 管理外）で、プロジェクトの置き場（`CAO_DEV_ROOT`）と既定のリーダー（`CAO_DEV_LEAD`）を設定する。`cao-dev` と定期実行（`flows/dirty-repos.sh`）の両方がこのファイルを読み込む。
 

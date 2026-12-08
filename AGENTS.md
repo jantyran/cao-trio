@@ -12,7 +12,7 @@
 
 - `agents/team/`: 役割分担チームのプロファイル（リーダー 3 体＋ワーカー 27 体の計 30 体）
 - `agents/{claude,codex,agy}/`: 役割を固定しない汎用プロファイル
-- `bin/`: 運用コマンド（`cao-dev`, `cao-doctor`, `cao-models`, `cao-patch`, `cao-recap`, `cao-trace`）
+- `bin/`: 運用コマンド（`cao-dev`, `cao-doctor`, `cao-models`, `cao-patch`, `cao-recap`, `cao-trace`, `cao-setup`）
 - `codex/`: Codex 用サンドボックス設定（書き込み可 `cao.config.toml`、読み取り専用 `cao-ro.config.toml`）
 - `patches/`: CAO 2.5.4 本体に対するパッチ（`bin/cao-patch` で適用・確認・逆適用）
 - `skills/`: CAO 共有スキル（`ponytail`, `ponytail-review`, `ponytail-audit`）

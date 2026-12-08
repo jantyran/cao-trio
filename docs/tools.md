@@ -1,6 +1,6 @@
 # ツールリファレンス（`bin/`）
 
-このページで分かること: `bin/` 配下の全 6 コマンド（`cao-dev`, `cao-recap`, `cao-doctor`, `cao-patch`, `cao-trace`, `cao-models`）の書式、オプション、内部の判定ロジック。
+このページで分かること: `bin/` 配下の全 7 コマンド（`cao-dev`, `cao-recap`, `cao-doctor`, `cao-patch`, `cao-trace`, `cao-models`, `cao-setup`）の書式、オプション、内部の判定ロジック。
 
 `./install.sh` を実行すると、すべて `~/.local/bin/` にシンボリックリンクされる。
 
@@ -174,3 +174,7 @@ cao-models -h | --help
 
 - `agents/*/*.md` と `local/agents/*.md` の YAML frontmatter 内の `model:` 行だけを対象にする（本文は書き換えない）。
 - `--local` を付けると、対象プロファイルを git 管理外の `local/agents/` にコピーした上で `model:` を書き換えるため、`git pull` で競合しない。
+
+## `cao-setup` — 個人設定の作成
+
+`cao-setup` は環境を確認し、個人設定を対話で作成する。`cao-setup --dry-run` は差分のみを表示する。

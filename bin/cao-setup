@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""個人設定を対話で作成する: cao-setup [--dry-run]"""
+import argparse
+import difflib
+import json
+import os
+from pathlib import Path
+import pwd
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+REPO = Path(__file__).resolve().parent.parent
+HOME = Path.home()
+
+
+def yes(prompt, default=False):
+    answer = input(prompt).strip().lower()
+    return answer in ('y', 'yes') or (not answer and default)
+
+
+def change(path, content, dry):
+    old = path.read_text() if path.exists() else ''
+    new = content if content is not None else ''
+    if old == new and (content is not None or not path.exists()):
+        return False
+    print(''.join(difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True), fromfile=str(path), tofile=str(path) if content is not None else '/dev/null')), end='')
+    if dry or not yes('書き込みますか [y/N] '):
+        return False
+    if content is None:
+        path.unlink()
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        name = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as f:
+                name = f.name
+                f.write(content)
+            os.replace(name, path)
+        finally:
+            if name and os.path.exists(name):
+                os.unlink(name)
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dry-run', action='store_true')
+    dry = parser.parse_args().dry_run
+    available = {}
+    for command in ('claude', 'codex', 'agy', 'cao', 'uv', 'jq', 'herdr'):
+        available[command] = bool(shutil.which(command))
+        print(f"{'OK' if available[command] else '未検出'}: {command}")
+        if not available[command]:
+            print('  インストール: ' + ('uv tool install cli-agent-orchestrator==2.5.4' if command == 'cao' else command))
+    if Path('/etc/apparmor.d').is_dir() and not Path('/etc/apparmor.d/bwrap').exists():
+        print('AppArmor の設定は docs/setup.md を参照してください。')
+
+    example = (REPO / 'local.env.example').read_text()
+    envfile = REPO / 'local.env'
+    values = {}
+    if envfile.exists():
+        for line in envfile.read_text().splitlines():
+            if line.startswith(('CAO_DEV_ROOT=', 'CAO_DEV_LEAD=')):
+                key, value = line.split('=', 1)
+                try:
+                    values[key] = shlex.split(value)[0].replace('$HOME', str(HOME))
+                except (ValueError, IndexError):
+                    pass
+    default_root = values.get('CAO_DEV_ROOT') or str(next((HOME / p for p in ('projects', 'code', 'src') if (HOME / p).is_dir()), HOME / 'projects'))
+    root = input(f'プロジェクトの置き場 [{default_root}]: ').strip() or default_root
+    root = os.path.abspath(os.path.expanduser(root))
+    choices = [lead for cli, lead in (('claude', 'claude_opus_lead'), ('codex', 'codex_sol_lead'), ('agy', 'agy_opus_lead')) if available[cli]]
+    lead = ''
+    if choices:
+        default = values.get('CAO_DEV_LEAD', 'claude_opus_lead')
+        if default not in choices:
+            default = choices[0]
+        while True:
+            lead = input(f"リーダー ({', '.join(choices)}) [{default}]: ").strip() or default
+            if lead in choices:
+                break
+            print('選択肢から選んでください。')
+    else:
+        print('利用可能なリーダー CLI がありません。')
+    if root == str(HOME) or root.startswith(str(HOME) + '/'):
+        quoted = '"$HOME' + root[len(str(HOME)):].replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$').replace('`', '\\`') + '"'
+    else:
+        quoted = shlex.quote(root)
+    env = example.replace('#CAO_DEV_ROOT="$HOME/code"', 'CAO_DEV_ROOT=' + quoted)
+    if lead and lead != 'claude_opus_lead':
+        env = env.replace('#CAO_DEV_LEAD=agy_opus_lead', 'CAO_DEV_LEAD=' + lead)
+    change(envfile, env, dry)
+
+    common = (REPO / 'codex/cao.config.toml').read_text()
+    if 'sandbox_workspace_write' in tomllib.loads(common):
+        raise ValueError('共通設定に sandbox_workspace_write が既にあります')
+    local = REPO / 'local/codex/cao.config.toml'
+    existing = tomllib.loads(local.read_text()).get('sandbox_workspace_write', {}).get('writable_roots', []) if local.exists() else []
+    valid_existing = []
+    for value in existing:
+        path = Path(os.path.abspath(os.path.expanduser(value))).resolve()
+        if path in (Path('/'), HOME.resolve()):
+            print(f'警告: 既存の書き込み先を除外します: {value}')
+        elif str(path) not in valid_existing:
+            valid_existing.append(str(path))
+    existing = valid_existing
+    if existing:
+        print('既存の追加書き込み先: ' + ', '.join(existing))
+        if not yes('既存の追加書き込み先を使いますか [Y/n] ', True):
+            existing = []
+    print('追加書き込み先を1行ずつ入力（空行で終了）:')
+    roots = []
+    while True:
+        value = input('> ').strip()
+        if not value:
+            if not roots:
+                roots = list(existing)
+            break
+        path = Path(os.path.abspath(os.path.expanduser(value))).resolve()
+        if path in (Path('/'), HOME.resolve()):
+            print('/ とホームディレクトリは指定できません。')
+            continue
+        if not path.exists():
+            print(f'警告: 存在しません: {path}')
+        if str(path) not in roots:
+            roots.append(str(path))
+    changed = False
+    if roots:
+        content = common.rstrip() + '\n\n[sandbox_workspace_write]\nwritable_roots = ' + json.dumps(roots, ensure_ascii=False) + '\n'
+        changed = change(local, content, dry)
+    elif local.exists() and yes('ローカル Codex 設定を削除しますか [y/N] '):
+        changed = change(local, None, dry)
+    if changed:
+        link = HOME / '.codex/cao.config.toml'
+        target = local if local.exists() else REPO / 'codex/cao.config.toml'
+        allowed = ((REPO / 'codex/cao.config.toml').resolve(), local.resolve())
+        if link.is_symlink() and link.resolve() in allowed:
+            if link.resolve() != target.resolve():
+                temp = link.with_name(link.name + '.tmp-' + str(os.getpid()))
+                created = False
+                try:
+                    temp.symlink_to(target)
+                    created = True
+                    os.replace(temp, link)
+                finally:
+                    if created:
+                        temp.unlink(missing_ok=True)
+        else:
+            print('Codex リンクを変更できません。./install.sh を再実行してください。')
+
+    denyfile = REPO / 'local/privacy-denylist.txt'
+    old = denyfile.read_text() if denyfile.exists() else ''
+    words = old.splitlines()
+    try:
+        email = subprocess.run(['git', 'config', '--global', 'user.email'], capture_output=True, text=True, check=False).stdout.strip()
+    except OSError:
+        email = ''
+    account = pwd.getpwuid(os.getuid())
+    name = account.pw_gecos.split(',')[0]
+    candidates = [(socket.gethostname(), True), (email, True)]
+    if name.casefold() != account.pw_name.casefold():
+        candidates.append((name, False))
+    for word, default in candidates:
+        if word and word not in words and yes(f"禁止語に追加しますか: {word} {'[Y/n]' if default else '[y/N]'} ", default):
+            words.append(word)
+    print('追加する禁止語を1行ずつ入力（空行で終了）:')
+    while True:
+        word = input('> ').strip()
+        if not word:
+            break
+        if word not in words:
+            words.append(word)
+    if words:
+        change(denyfile, '\n'.join(words) + '\n', dry)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, EOFError) as exc:
+        print(f'エラー: {exc}', file=sys.stderr)
+        sys.exit(1)
